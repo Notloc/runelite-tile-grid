@@ -69,16 +69,21 @@ class TileGridOverlay extends Overlay {
 
         int[][] collisionData = null;
         boolean doWalkableCheck = config.doWalkableCheck();
-        if (doWalkableCheck) {
+        boolean reachableOnly = config.reachableOnly();
+        if (doWalkableCheck || reachableOnly) {
             CollisionData[] collisionDataList = wv.getCollisionMaps();
             if (collisionDataList != null && plane >= 0 && plane < collisionDataList.length) {
                 collisionData = collisionDataList[plane].getFlags();
             } else {
                 doWalkableCheck = false;
+                reachableOnly = false;
             }
         }
 
         int renderRadius = config.gridDistance();
+        if (reachableOnly) {
+            computeShown(collisionData, playerTrueX >> 7, playerTrueY >> 7, renderRadius + 10);
+        }
         int lineCount = (renderRadius * 2 + 1) * renderRadius * 2;
 
         // Xs
@@ -103,6 +108,9 @@ class TileGridOverlay extends Overlay {
                 if (doWalkableCheck && tileX >= 5 && tileX < 99 && tileY >= 5 && tileY < 99) {
                     int collisionMask = collisionData[tileX][tileY];
                     isBlocked = (collisionMask & UNWALKABLE_MASK) != 0;
+                }
+                if (reachableOnly && !isShown(tileX, tileY)) {
+                    isBlocked = true;
                 }
                 int correction = isBlocked ? 1 : 0;
 
@@ -151,6 +159,9 @@ class TileGridOverlay extends Overlay {
                 if (doWalkableCheck && tileX >= 5 && tileX < 99 && tileY >= 5 && tileY < 99) {
                     int collisionMask = collisionData[tileX][tileY];
                     isBlocked = (collisionMask & UNWALKABLE_MASK) != 0;
+                }
+                if (reachableOnly && !isShown(tileX, tileY)) {
+                    isBlocked = true;
                 }
 
                 // Used to move the calculation onto the edge of the previous tile
@@ -215,6 +226,86 @@ class TileGridOverlay extends Overlay {
         return null;
     }
 
+    // reachable-area check: tiles you can walk to from your tile, plus their neighbours
+    private static final int SCENE = 104;
+    private final boolean[] reach = new boolean[SCENE * SCENE];
+    private final boolean[] shown = new boolean[SCENE * SCENE];
+    private final int[] queue = new int[SCENE * SCENE];
+
+    private boolean isShown(int x, int y) {
+        return x >= 0 && y >= 0 && x < SCENE && y < SCENE && shown[x * SCENE + y];
+    }
+
+    private static boolean solid(int[][] f, int x, int y) {
+        return (f[x][y] & UNWALKABLE_MASK) != 0;
+    }
+
+    private void computeShown(int[][] f, int px, int py, int limit) {
+        java.util.Arrays.fill(reach, false);
+        java.util.Arrays.fill(shown, false);
+        if (f == null || px < 0 || py < 0 || px >= SCENE || py >= SCENE
+                || f.length < SCENE || f[0].length < SCENE) {
+            java.util.Arrays.fill(shown, true); // can't tell: show everything
+            return;
+        }
+        int head = 0;
+        int tail = 0;
+        reach[px * SCENE + py] = true;
+        queue[tail++] = px * SCENE + py;
+        while (head < tail) {
+            int t = queue[head++];
+            int x = t / SCENE;
+            int y = t % SCENE;
+            int flags = f[x][y];
+            // north, east, south, west: blocked by a wall on either side, or a solid tile
+            if (y + 1 < SCENE && (flags & CollisionDataFlag.BLOCK_MOVEMENT_NORTH) == 0
+                    && (f[x][y + 1] & CollisionDataFlag.BLOCK_MOVEMENT_SOUTH) == 0 && !solid(f, x, y + 1)) {
+                tail = visit(x, y + 1, px, py, limit, tail);
+            }
+            if (x + 1 < SCENE && (flags & CollisionDataFlag.BLOCK_MOVEMENT_EAST) == 0
+                    && (f[x + 1][y] & CollisionDataFlag.BLOCK_MOVEMENT_WEST) == 0 && !solid(f, x + 1, y)) {
+                tail = visit(x + 1, y, px, py, limit, tail);
+            }
+            if (y - 1 >= 0 && (flags & CollisionDataFlag.BLOCK_MOVEMENT_SOUTH) == 0
+                    && (f[x][y - 1] & CollisionDataFlag.BLOCK_MOVEMENT_NORTH) == 0 && !solid(f, x, y - 1)) {
+                tail = visit(x, y - 1, px, py, limit, tail);
+            }
+            if (x - 1 >= 0 && (flags & CollisionDataFlag.BLOCK_MOVEMENT_WEST) == 0
+                    && (f[x - 1][y] & CollisionDataFlag.BLOCK_MOVEMENT_EAST) == 0 && !solid(f, x - 1, y)) {
+                tail = visit(x - 1, y, px, py, limit, tail);
+            }
+        }
+        // reachable tiles and everything touching them (bank booths, rocks, NPCs behind a counter...)
+        for (int i = 0; i < SCENE * SCENE; i++) {
+            if (!reach[i]) {
+                continue;
+            }
+            int x = i / SCENE;
+            int y = i % SCENE;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    int nx = x + dx;
+                    int ny = y + dy;
+                    if (nx >= 0 && ny >= 0 && nx < SCENE && ny < SCENE) {
+                        shown[nx * SCENE + ny] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    private int visit(int x, int y, int px, int py, int limit, int tail) {
+        if (Math.abs(x - px) > limit || Math.abs(y - py) > limit) {
+            return tail;
+        }
+        int t = x * SCENE + y;
+        if (!reach[t]) {
+            reach[t] = true;
+            queue[tail++] = t;
+        }
+        return tail;
+    }
+
     private void drawLines(Graphics2D bufferedGraphics, int alpha, float[] distances, Point[] points, int w, int h) {
         boolean doFadeOut = config.doFadeOut();
         int fadeOutDistanceSqr = config.fadeOutDistance() * config.fadeOutDistance();
@@ -266,3 +357,4 @@ class TileGridOverlay extends Overlay {
         }
     }
 }
+

@@ -63,6 +63,17 @@ public interface TileGridConfig extends Config
 	default boolean doWalkableCheck() { return true; }
 
 	@ConfigItem(
+			keyName = "reachable-only",
+			name = "Reachable Area Only",
+			description = "Only draw the grid on tiles you can walk to from where you stand, plus the tiles right"
+					+ " next to them (objects and NPCs you can interact with).<br>Hides grid behind walls, across"
+					+ " rivers, inside closed-off areas and so on. Also saves drawing time.",
+			position = 26,
+			section = RENDER
+	)
+	default boolean reachableOnly() { return false; }
+
+	@ConfigItem(
 			keyName = "do-fade-out",
 			name = "Fade Out?",
 			description = "Should the grid fade out with distance?",
@@ -91,3 +102,4 @@ public interface TileGridConfig extends Config
 	)
 	default int fadeOutTaper() { return 8; }
 }
+
