@@ -16,11 +16,21 @@ import net.runelite.api.coords.LocalPoint;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 
+/**
+ * Draws the grid by blending its line pixels straight into the client's frame buffer (see
+ * TileGridRaster), so per frame only the pixels the lines cover are touched. If the frame buffer
+ * can't be written directly (unknown pixel format or a non-translation transform), it falls back to
+ * the off-screen image path, which only clears, recolours and blends the area the grid covers.
+ */
 class TileGridOverlay extends Overlay {
     private final Client client;
     private final TileGridConfig config;
 
     private BufferedImage _bufferedImage;
+    // area of the fallback image the last grid covered (x1/y1 exclusive); empty when bx1 <= bx0
+    private int bx0, by0, bx1, by1;
+    // direct mode: the grid as a pixel list blended straight into the game's frame buffer
+    private final TileGridRaster raster = new TileGridRaster();
 
     private static final int UNWALKABLE_MASK =
                 CollisionDataFlag.BLOCK_MOVEMENT_FULL |
@@ -40,8 +50,7 @@ class TileGridOverlay extends Overlay {
     private BufferedImage getBufferedImage() {
         if (_bufferedImage == null || _bufferedImage.getWidth() != client.getCanvas().getWidth() || _bufferedImage.getHeight() != client.getCanvas().getHeight()) {
             _bufferedImage = new BufferedImage(client.getCanvas().getWidth(), client.getCanvas().getHeight(), BufferedImage.TYPE_INT_ARGB);
-        } else {
-            clearImage(_bufferedImage);
+            bx1 = bx0; // nothing drawn in the new image
         }
         return _bufferedImage;
     }
@@ -66,6 +75,23 @@ class TileGridOverlay extends Overlay {
         final int playerSmoothX = smoothPos.getX();
         final int playerSmoothY = smoothPos.getY();
         final int plane = player.getWorldLocation().getPlane();
+
+        // can we write straight into the frame buffer? (plain translation only, known pixel format)
+        BufferProvider bp = client.getBufferProvider();
+        int directMode = -1;
+        if (bp instanceof MainBufferProvider && bp.getPixels() != null) {
+            directMode = TileGridRaster.modeFor(((MainBufferProvider) bp).getImage());
+        }
+        java.awt.geom.AffineTransform tf = graphics.getTransform();
+        if ((tf.getType() & ~java.awt.geom.AffineTransform.TYPE_TRANSLATION) != 0) {
+            directMode = -1;
+        }
+        int tx = (int) Math.round(tf.getTranslateX());
+        int ty = (int) Math.round(tf.getTranslateY());
+        Rectangle clip = graphics.getClipBounds();
+        if (clip == null) {
+            clip = new Rectangle(0, 0, client.getCanvas().getWidth(), client.getCanvas().getHeight());
+        }
 
         int[][] collisionData = null;
         boolean doWalkableCheck = config.doWalkableCheck();
@@ -186,6 +212,18 @@ class TileGridOverlay extends Overlay {
         Point[] hPoints = BulkPerspective.getCanvasTilePoints(client, wv, hLineXs, hLineYs, plane);
         Point[] vPoints = BulkPerspective.getCanvasTilePoints(client, wv, vLineXs, vLineYs, plane);
 
+        if (directMode >= 0) {
+            boolean isOverworld = WorldPoint.getMirrorPoint(wPos, true).getY() < Constants.OVERWORLD_MAX_Y;
+            Color realColor = isOverworld ? config.overworldGridColor() : config.otherGridColor();
+            // the clip and points are in graphics space; the buffer is in device space
+            Rectangle devClip = new Rectangle(clip.x + tx, clip.y + ty, clip.width, clip.height);
+            raster.begin(bp.getWidth(), bp.getHeight(), config.lineThickness());
+            rasterLines(realColor.getAlpha(), hDists, hPoints, tx, ty, devClip);
+            rasterLines(realColor.getAlpha(), vDists, vPoints, tx, ty, devClip);
+            raster.blend(bp.getPixels(), realColor.getRGB() & 0x00FFFFFF, directMode);
+            return null;
+        }
+
         {
             BufferedImage bufferedImage = getBufferedImage();
             Graphics2D bufferedGraphics = bufferedImage.createGraphics();
@@ -204,12 +242,44 @@ class TileGridOverlay extends Overlay {
 
             int width = bufferedImage.getWidth();
             int height = bufferedImage.getHeight();
-            drawLines(bufferedGraphics, alpha, hDists, hPoints, width, height);
-            drawLines(bufferedGraphics, alpha, vDists, vPoints, width, height);
-            applyColorAndAlpha(bufferedImage, rgbInt);
 
-            graphics.drawImage(bufferedImage, 0, 0, null);
+            // the rectangle the new grid covers
+            int pad = config.lineThickness() + 2;
+            int nx0 = Integer.MAX_VALUE, ny0 = Integer.MAX_VALUE, nx1 = Integer.MIN_VALUE, ny1 = Integer.MIN_VALUE;
+            for (Point[] pts : new Point[][] {hPoints, vPoints}) {
+                for (int i = 0; i + 1 < pts.length; i += 2) {
+                    Point p1 = pts[i];
+                    Point p2 = pts[i + 1];
+                    if (p1 == null || p2 == null) {
+                        continue;
+                    }
+                    nx0 = Math.min(nx0, Math.min(p1.getX(), p2.getX()));
+                    ny0 = Math.min(ny0, Math.min(p1.getY(), p2.getY()));
+                    nx1 = Math.max(nx1, Math.max(p1.getX(), p2.getX()));
+                    ny1 = Math.max(ny1, Math.max(p1.getY(), p2.getY()));
+                }
+            }
+            nx0 = Math.max(0, nx0 - pad);
+            ny0 = Math.max(0, ny0 - pad);
+            nx1 = Math.min(width, nx1 + pad + 1);
+            ny1 = Math.min(height, ny1 + pad + 1);
+
+            // wipe what the last grid left behind, then draw the new one
+            clearRect(bufferedImage, bx0, by0, bx1, by1);
+            if (nx1 > nx0 && ny1 > ny0) {
+                bufferedGraphics.setClip(nx0, ny0, nx1 - nx0, ny1 - ny0);
+                drawLines(bufferedGraphics, alpha, hDists, hPoints, width, height);
+                drawLines(bufferedGraphics, alpha, vDists, vPoints, width, height);
+                applyColorAndAlpha(bufferedImage, rgbInt, nx0, ny0, nx1, ny1);
+                bx0 = nx0;
+                by0 = ny0;
+                bx1 = nx1;
+                by1 = ny1;
+            } else {
+                bx1 = bx0;
+            }
             bufferedGraphics.dispose();
+            blit(graphics);
         }
 
         return null;
@@ -229,11 +299,40 @@ class TileGridOverlay extends Overlay {
                     if (dist <= 1) {
                         dist = 1;
                     }
-                    Color color = new Color(0, 0, (int) (alpha / dist), 255);
-                    bufferedGraphics.setColor(color);
+                    int a = (int) (alpha / dist);
+                    if (a <= 0) {
+                        continue; // faded out completely, don't draw it
+                    }
+                    bufferedGraphics.setColor(new Color(0, 0, a, 255));
                 }
                 bufferedGraphics.drawLine(p1.getX(), p1.getY(), p2.getX(), p2.getY());
             }
+        }
+    }
+
+    // same strength per line as drawLines(), but into the pixel list
+    private void rasterLines(int alpha, float[] distances, Point[] points, int tx, int ty, Rectangle clip) {
+        boolean doFadeOut = config.doFadeOut();
+        int fadeOutDistanceSqr = config.fadeOutDistance() * config.fadeOutDistance();
+        double fadeOutTaper = config.fadeOutTaper() * config.fadeOutTaper();
+        for (int i = 0; i + 1 < points.length; i += 2) {
+            Point p1 = points[i];
+            Point p2 = points[i + 1];
+            if (p1 == null || p2 == null) {
+                continue;
+            }
+            int a = alpha;
+            if (doFadeOut) {
+                double dist = (distances[i / 2] - fadeOutDistanceSqr) / fadeOutTaper;
+                if (dist <= 1) {
+                    dist = 1;
+                }
+                a = (int) (alpha / dist);
+            }
+            if (a < 3) {
+                continue; // under ~1% strength: can't be seen, don't spend time on it
+            }
+            raster.line(p1.getX() + tx, p1.getY() + ty, p2.getX() + tx, p2.getY() + ty, a, clip);
         }
     }
 
@@ -243,26 +342,39 @@ class TileGridOverlay extends Overlay {
         return xVisible && yVisible;
     }
 
-    // Shifts the image data into the desired format.
+    private void blit(Graphics2D graphics) {
+        if (bx1 <= bx0 || by1 <= by0) {
+            return;
+        }
+        graphics.drawImage(_bufferedImage, bx0, by0, bx1, by1, bx0, by0, bx1, by1, null);
+    }
+
+    // Shifts the image data into the desired format, inside the rectangle only.
     // B becomes A and RGB is injected
-    // Ends up being significantly faster than just drawing the image normally with transparent colors
-    private static void applyColorAndAlpha(BufferedImage image, int rgb) {
+    private static void applyColorAndAlpha(BufferedImage image, int rgb, int x0, int y0, int x1, int y1) {
         int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
-        for (int i = 0; i < pixels.length; i++) {
-            int pixel = pixels[i];
-            if (pixel == 0) {
-                continue;
+        int w = image.getWidth();
+        for (int y = y0; y < y1; y++) {
+            int row = y * w;
+            for (int i = row + x0; i < row + x1; i++) {
+                int pixel = pixels[i];
+                if (pixel == 0) {
+                    continue;
+                }
+                // alpha 0 (faded out completely) stays empty so it isn't blended at all
+                pixels[i] = (pixel & 0xFF) == 0 ? 0 : (pixel << 24) | rgb;
             }
-            pixel = (pixel << 24) | rgb;
-            pixels[i] = pixel;
         }
     }
 
-    // Manually clears the image, faster than using Graphics2D.clearRect and similar
-    private static void clearImage(BufferedImage image) {
+    private static void clearRect(BufferedImage image, int x0, int y0, int x1, int y1) {
+        if (x1 <= x0 || y1 <= y0) {
+            return;
+        }
         int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
-        for (int i = 0; i < pixels.length; i++) {
-            pixels[i] = 0;
+        int w = image.getWidth();
+        for (int y = y0; y < y1; y++) {
+            java.util.Arrays.fill(pixels, y * w + x0, y * w + x1, 0);
         }
     }
 }
