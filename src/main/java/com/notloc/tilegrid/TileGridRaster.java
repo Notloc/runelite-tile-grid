@@ -215,9 +215,10 @@ final class TileGridRaster {
                 int a = alpha[k];
                 int inv = 255 - a;
                 int d = pixels[i];
-                int rb = ((srcRb[a] + (d & 0x00FF00FF) * inv) >>> 8) & 0x00FF00FF;
-                int g = ((srcG[a] + (d & 0x0000FF00) * inv) >>> 8) & 0x0000FF00;
-                pixels[i] = (d & 0xFF000000) | rb | g;
+                int rb = srcRb[a] + (d & 0x00FF00FF) * inv;
+                int g = srcG[a] + (d & 0x0000FF00) * inv;
+                pixels[i] = (d & 0xFF000000) | (div255(rb >>> 16) << 16)
+                        | (div255(g >>> 8) << 8) | div255(rb & 0xFFFF);
             }
         } else {
             for (int k = 0; k < n; k++) {
