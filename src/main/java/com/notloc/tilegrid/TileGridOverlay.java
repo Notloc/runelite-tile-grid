@@ -95,16 +95,21 @@ class TileGridOverlay extends Overlay {
 
         int[][] collisionData = null;
         boolean doWalkableCheck = config.doWalkableCheck();
-        if (doWalkableCheck) {
+        boolean reachableOnly = config.reachableOnly();
+        if (doWalkableCheck || reachableOnly) {
             CollisionData[] collisionDataList = wv.getCollisionMaps();
             if (collisionDataList != null && plane >= 0 && plane < collisionDataList.length) {
                 collisionData = collisionDataList[plane].getFlags();
             } else {
                 doWalkableCheck = false;
+                reachableOnly = false;
             }
         }
 
         int renderRadius = config.gridDistance();
+        if (reachableOnly) {
+            updateReachable(collisionData, playerTrueX >> 7, playerTrueY >> 7, plane);
+        }
         int lineCount = (renderRadius * 2 + 1) * renderRadius * 2;
 
         // Xs
@@ -129,6 +134,9 @@ class TileGridOverlay extends Overlay {
                 if (doWalkableCheck && tileX >= 5 && tileX < 99 && tileY >= 5 && tileY < 99) {
                     int collisionMask = collisionData[tileX][tileY];
                     isBlocked = (collisionMask & UNWALKABLE_MASK) != 0;
+                }
+                if (reachableOnly && !isShown(tileX, tileY)) {
+                    isBlocked = true;
                 }
                 int correction = isBlocked ? 1 : 0;
 
@@ -177,6 +185,9 @@ class TileGridOverlay extends Overlay {
                 if (doWalkableCheck && tileX >= 5 && tileX < 99 && tileY >= 5 && tileY < 99) {
                     int collisionMask = collisionData[tileX][tileY];
                     isBlocked = (collisionMask & UNWALKABLE_MASK) != 0;
+                }
+                if (reachableOnly && !isShown(tileX, tileY)) {
+                    isBlocked = true;
                 }
 
                 // Used to move the calculation onto the edge of the previous tile
@@ -283,6 +294,116 @@ class TileGridOverlay extends Overlay {
         }
 
         return null;
+    }
+
+    // reachable-area check: tiles you can walk to from your tile (searched over the whole loaded scene),
+    // plus blocked tiles right next to them that aren't behind a wall (bank booths, rocks, counters...).
+    // Only recomputed when the game tick, your tile or your plane changes, not every frame.
+    private int size;
+    private boolean[] reach = new boolean[0];
+    private boolean[] shown = new boolean[0];
+    private int[] queue = new int[0];
+    private int lastTick = -1;
+    private int lastX = -1;
+    private int lastY = -1;
+    private int lastPlane = -1;
+
+    private boolean isShown(int x, int y) {
+        return x >= 0 && y >= 0 && x < size && y < size && shown[x * size + y];
+    }
+
+    private static boolean solid(int[][] f, int x, int y) {
+        return (f[x][y] & UNWALKABLE_MASK) != 0;
+    }
+
+    // no wall on either side of the edge between (x, y) and (x + dx, y + dy); dx, dy is one cardinal step
+    private static boolean edgeOpen(int[][] f, int x, int y, int dx, int dy) {
+        int from;
+        int to;
+        if (dy == 1) {
+            from = CollisionDataFlag.BLOCK_MOVEMENT_NORTH;
+            to = CollisionDataFlag.BLOCK_MOVEMENT_SOUTH;
+        } else if (dy == -1) {
+            from = CollisionDataFlag.BLOCK_MOVEMENT_SOUTH;
+            to = CollisionDataFlag.BLOCK_MOVEMENT_NORTH;
+        } else if (dx == 1) {
+            from = CollisionDataFlag.BLOCK_MOVEMENT_EAST;
+            to = CollisionDataFlag.BLOCK_MOVEMENT_WEST;
+        } else {
+            from = CollisionDataFlag.BLOCK_MOVEMENT_WEST;
+            to = CollisionDataFlag.BLOCK_MOVEMENT_EAST;
+        }
+        return (f[x][y] & from) == 0 && (f[x + dx][y + dy] & to) == 0;
+    }
+
+    private static final int BORDER = 5;
+    private static final int[] DX = {0, 1, 0, -1};
+    private static final int[] DY = {1, 0, -1, 0};
+
+    private void updateReachable(int[][] f, int px, int py, int plane) {
+        int tick = client.getTickCount();
+        if (tick == lastTick && px == lastX && py == lastY && plane == lastPlane) {
+            return;
+        }
+        lastTick = tick;
+        lastX = px;
+        lastY = py;
+        lastPlane = plane;
+        computeShown(f, px, py);
+    }
+
+    private void computeShown(int[][] f, int px, int py) {
+        int n = f == null || f.length == 0 ? 0 : Math.min(f.length, f[0].length);
+        if (n != size || reach.length != n * n) {
+            size = n;
+            reach = new boolean[n * n];
+            shown = new boolean[n * n];
+            queue = new int[n * n];
+        }
+        java.util.Arrays.fill(reach, false);
+        java.util.Arrays.fill(shown, false);
+        if (n <= 2 * BORDER || px < BORDER || py < BORDER || px >= n - BORDER || py >= n - BORDER) {
+            java.util.Arrays.fill(shown, true); // can't tell: show everything
+            return;
+        }
+        int head = 0;
+        int tail = 0;
+        reach[px * n + py] = true;
+        queue[tail++] = px * n + py;
+        while (head < tail) {
+            int t = queue[head++];
+            int x = t / n;
+            int y = t % n;
+            for (int d = 0; d < 4; d++) {
+                int nx = x + DX[d];
+                int ny = y + DY[d];
+                // the outer 5 tiles of the scene have no reliable collision data (all zeros), so a search
+                // through them can walk around coastlines and walls; stay inside, like Walkable Area Only does
+                if (nx < BORDER || ny < BORDER || nx >= n - BORDER || ny >= n - BORDER) {
+                    continue;
+                }
+                int nt = nx * n + ny;
+                if (!reach[nt] && !solid(f, nx, ny) && edgeOpen(f, x, y, DX[d], DY[d])) {
+                    reach[nt] = true;
+                    queue[tail++] = nt;
+                }
+            }
+        }
+        // reachable tiles, plus blocked tiles directly next to them with no wall in between
+        for (int i = 0; i < tail; i++) {
+            int t = queue[i];
+            shown[t] = true;
+            int x = t / n;
+            int y = t % n;
+            for (int d = 0; d < 4; d++) {
+                int nx = x + DX[d];
+                int ny = y + DY[d];
+                if (nx >= 0 && ny >= 0 && nx < n && ny < n && solid(f, nx, ny)
+                        && edgeOpen(f, x, y, DX[d], DY[d])) {
+                    shown[nx * n + ny] = true;
+                }
+            }
+        }
     }
 
     private void drawLines(Graphics2D bufferedGraphics, int alpha, float[] distances, Point[] points, int w, int h) {
