@@ -79,10 +79,10 @@ public class BulkPerspective {
         final int cameraPitch = client.getCameraPitch();
         final int cameraYaw = client.getCameraYaw();
 
-        final int pitchSin = Perspective.SINE[cameraPitch];
-        final int pitchCos = Perspective.COSINE[cameraPitch];
-        final int yawSin = Perspective.SINE[cameraYaw];
-        final int yawCos = Perspective.COSINE[cameraYaw];
+        final int pitchSin = Perspective.SINE14[cameraPitch];
+        final int pitchCos = Perspective.COSINE14[cameraPitch];
+        final int yawSin = Perspective.SINE14[cameraYaw];
+        final int yawCos = Perspective.COSINE14[cameraYaw];
 
         final int camX = client.getCameraX();
         final int camY = client.getCameraY();
