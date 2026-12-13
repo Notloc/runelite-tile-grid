@@ -94,8 +94,9 @@ class TileGridOverlay extends Overlay {
         }
 
         int[][] collisionData = null;
-        boolean doWalkableCheck = config.doWalkableCheck();
-        boolean reachableOnly = config.reachableOnly();
+        GridVisibility visibility = config.gridVisibility();
+        boolean doWalkableCheck = visibility == GridVisibility.WALKABLE;
+        boolean reachableOnly = visibility == GridVisibility.REACHABLE;
         if (doWalkableCheck || reachableOnly) {
             CollisionData[] collisionDataList = wv.getCollisionMaps();
             if (collisionDataList != null && plane >= 0 && plane < collisionDataList.length) {
@@ -296,8 +297,7 @@ class TileGridOverlay extends Overlay {
         return null;
     }
 
-    // reachable-area check: tiles you can walk to from your tile (searched over the whole loaded scene),
-    // plus blocked tiles right next to them that aren't behind a wall (bank booths, rocks, counters...).
+    // reachable-area check: tiles you can walk to from your tile (searched over the whole loaded scene).
     // Only recomputed when the game tick, your tile or your plane changes, not every frame.
     private int size;
     private boolean[] reach = new boolean[0];
@@ -389,20 +389,8 @@ class TileGridOverlay extends Overlay {
                 }
             }
         }
-        // reachable tiles, plus blocked tiles directly next to them with no wall in between
         for (int i = 0; i < tail; i++) {
-            int t = queue[i];
-            shown[t] = true;
-            int x = t / n;
-            int y = t % n;
-            for (int d = 0; d < 4; d++) {
-                int nx = x + DX[d];
-                int ny = y + DY[d];
-                if (nx >= 0 && ny >= 0 && nx < n && ny < n && solid(f, nx, ny)
-                        && edgeOpen(f, x, y, DX[d], DY[d])) {
-                    shown[nx * n + ny] = true;
-                }
-            }
+            shown[queue[i]] = true;
         }
     }
 

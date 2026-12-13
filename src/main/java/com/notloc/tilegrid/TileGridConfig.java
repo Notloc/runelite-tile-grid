@@ -54,24 +54,14 @@ public interface TileGridConfig extends Config
 	default int gridDistance() { return 20; }
 
 	@ConfigItem(
-			keyName = "do-walkable-check",
-			name = "Walkable Area Only",
-			description = "Only show the grid where the player can walk?<br>NOTE: sometimes unreachable areas are considered walkable",
+			keyName = "grid-visibility",
+			name = "Grid Visibility",
+			description = "Where the grid is drawn.<br>All: everywhere.<br>Walkable: only on tiles you can stand on."
+					+ "<br>Reachable: only on tiles you can walk to from where you stand.",
 			position = 25,
 			section = RENDER
 	)
-	default boolean doWalkableCheck() { return true; }
-
-	@ConfigItem(
-			keyName = "reachable-only",
-			name = "Reachable Area Only",
-			description = "Only draw the grid on tiles you can walk to from where you stand, plus blocked tiles"
-					+ " right next to them with no wall in between (bank booths, rocks...).<br>Hides grid behind walls,"
-					+ " across rivers, inside closed-off areas and so on.",
-			position = 26,
-			section = RENDER
-	)
-	default boolean reachableOnly() { return false; }
+	default GridVisibility gridVisibility() { return GridVisibility.REACHABLE; }
 
 	@ConfigItem(
 			keyName = "do-fade-out",
