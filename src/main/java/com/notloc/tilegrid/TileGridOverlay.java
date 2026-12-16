@@ -59,7 +59,7 @@ class TileGridOverlay extends Overlay {
     public Dimension render(Graphics2D graphics) {
         Player player = client.getLocalPlayer();
         WorldView wv = client.getTopLevelWorldView();
-        if (wv == null) {
+        if (player == null || wv == null) {
             return null;
         }
 
@@ -74,7 +74,7 @@ class TileGridOverlay extends Overlay {
         final int playerTrueY = truePos.getY();
         final int playerSmoothX = smoothPos.getX();
         final int playerSmoothY = smoothPos.getY();
-        final int plane = player.getWorldLocation().getPlane();
+        final int plane = wPos.getPlane();
 
         // can we write straight into the frame buffer? (plain translation only, known pixel format)
         BufferProvider bp = client.getBufferProvider();
@@ -99,9 +99,11 @@ class TileGridOverlay extends Overlay {
         boolean reachableOnly = visibility == GridVisibility.REACHABLE;
         if (doWalkableCheck || reachableOnly) {
             CollisionData[] collisionDataList = wv.getCollisionMaps();
-            if (collisionDataList != null && plane >= 0 && plane < collisionDataList.length) {
+            if (collisionDataList != null && plane >= 0 && plane < collisionDataList.length
+                    && collisionDataList[plane] != null) {
                 collisionData = collisionDataList[plane].getFlags();
-            } else {
+            }
+            if (collisionData == null) {
                 doWalkableCheck = false;
                 reachableOnly = false;
             }
@@ -280,8 +282,8 @@ class TileGridOverlay extends Overlay {
             clearRect(bufferedImage, bx0, by0, bx1, by1);
             if (nx1 > nx0 && ny1 > ny0) {
                 bufferedGraphics.setClip(nx0, ny0, nx1 - nx0, ny1 - ny0);
-                drawLines(bufferedGraphics, alpha, hDists, hPoints, width, height);
-                drawLines(bufferedGraphics, alpha, vDists, vPoints, width, height);
+                drawLines(bufferedGraphics, alpha, hDists, hPoints, width, height, pad);
+                drawLines(bufferedGraphics, alpha, vDists, vPoints, width, height, pad);
                 applyColorAndAlpha(bufferedImage, rgbInt, nx0, ny0, nx1, ny1);
                 bx0 = nx0;
                 by0 = ny0;
@@ -300,7 +302,6 @@ class TileGridOverlay extends Overlay {
     // reachable-area check: tiles you can walk to from your tile (searched over the whole loaded scene).
     // Only recomputed when the game tick, your tile or your plane changes, not every frame.
     private int size;
-    private boolean[] reach = new boolean[0];
     private boolean[] shown = new boolean[0];
     private int[] queue = new int[0];
     private int lastTick = -1;
@@ -354,13 +355,11 @@ class TileGridOverlay extends Overlay {
 
     private void computeShown(int[][] f, int px, int py) {
         int n = f == null || f.length == 0 ? 0 : Math.min(f.length, f[0].length);
-        if (n != size || reach.length != n * n) {
+        if (n != size) {
             size = n;
-            reach = new boolean[n * n];
             shown = new boolean[n * n];
             queue = new int[n * n];
         }
-        java.util.Arrays.fill(reach, false);
         java.util.Arrays.fill(shown, false);
         if (n <= 2 * BORDER || px < BORDER || py < BORDER || px >= n - BORDER || py >= n - BORDER) {
             java.util.Arrays.fill(shown, true); // can't tell: show everything
@@ -368,7 +367,7 @@ class TileGridOverlay extends Overlay {
         }
         int head = 0;
         int tail = 0;
-        reach[px * n + py] = true;
+        shown[px * n + py] = true;
         queue[tail++] = px * n + py;
         while (head < tail) {
             int t = queue[head++];
@@ -383,18 +382,15 @@ class TileGridOverlay extends Overlay {
                     continue;
                 }
                 int nt = nx * n + ny;
-                if (!reach[nt] && !solid(f, nx, ny) && edgeOpen(f, x, y, DX[d], DY[d])) {
-                    reach[nt] = true;
+                if (!shown[nt] && !solid(f, nx, ny) && edgeOpen(f, x, y, DX[d], DY[d])) {
+                    shown[nt] = true;
                     queue[tail++] = nt;
                 }
             }
         }
-        for (int i = 0; i < tail; i++) {
-            shown[queue[i]] = true;
-        }
     }
 
-    private void drawLines(Graphics2D bufferedGraphics, int alpha, float[] distances, Point[] points, int w, int h) {
+    private void drawLines(Graphics2D bufferedGraphics, int alpha, float[] distances, Point[] points, int w, int h, int pad) {
         boolean doFadeOut = config.doFadeOut();
         int fadeOutDistanceSqr = config.fadeOutDistance() * config.fadeOutDistance();
         double fadeOutTaper = config.fadeOutTaper() * config.fadeOutTaper();
@@ -402,7 +398,7 @@ class TileGridOverlay extends Overlay {
         for (int i = 0; i < points.length; i+=2) {
             Point p1 = points[i];
             Point p2 = points[i + 1];
-            if (p1 != null && p2 != null && inBounds(p1, p2, w, h)) {
+            if (p1 != null && p2 != null && inBounds(p1, p2, w, h, pad)) {
                 if (doFadeOut) {
                     double dist = (distances[i / 2] - fadeOutDistanceSqr) / fadeOutTaper;
                     if (dist <= 1) {
@@ -445,10 +441,10 @@ class TileGridOverlay extends Overlay {
         }
     }
 
-    private static boolean inBounds(Point p1, Point p2, int w, int h) {
-        boolean xVisible = p1.getX() >= 0 || p1.getX() <= w || p2.getX() >= 0 || p2.getX() <= w;
-        boolean yVisible = p1.getY() >= 0 || p1.getY() <= h || p2.getY() >= 0 || p2.getY() <= h;
-        return xVisible && yVisible;
+    // Keep crossing lines and thick strokes whose centre falls just outside the image.
+    private static boolean inBounds(Point p1, Point p2, int w, int h, int pad) {
+        return Math.max(p1.getX(), p2.getX()) >= -pad && Math.min(p1.getX(), p2.getX()) < w + pad
+                && Math.max(p1.getY(), p2.getY()) >= -pad && Math.min(p1.getY(), p2.getY()) < h + pad;
     }
 
     private void blit(Graphics2D graphics) {
